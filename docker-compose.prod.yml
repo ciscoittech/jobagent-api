@@ -1,0 +1,74 @@
+# Production Docker Compose for JobAgent
+# ========================================
+# Uses Caddy for automatic HTTPS with Let's Encrypt
+#
+# Usage:
+#   1. Copy .env.production.example to .env
+#   2. Edit .env with your secrets and domain
+#   3. docker compose -f docker-compose.prod.yml up -d
+#
+# Architecture:
+#   Internet -> Caddy (HTTPS:443) -> JobAgent (HTTP:8001)
+#
+# Volumes:
+#   - caddy_data: SSL certificates and Caddy state
+#   - caddy_config: Caddy configuration
+#   - jobagent_data: SQLite database (persistent)
+
+services:
+  # Caddy - Reverse proxy with automatic HTTPS
+  caddy:
+    image: caddy:2-alpine
+    container_name: jobagent-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"     # HTTP (redirects to HTTPS)
+      - "443:443"   # HTTPS
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    environment:
+      - DOMAIN=${DOMAIN:-localhost}
+    depends_on:
+      - jobagent
+    networks:
+      - jobagent-network
+
+  # JobAgent API - FastAPI application
+  jobagent:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: jobagent-api
+    restart: unless-stopped
+    expose:
+      - "8001"
+    env_file:
+      - .env
+    volumes:
+      # Persistent SQLite database
+      - jobagent_data:/app/data
+    environment:
+      # Override DATABASE_URL to use persistent volume
+      - DATABASE_URL=sqlite+aiosqlite:///./data/jobs.db
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8001/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    networks:
+      - jobagent-network
+
+volumes:
+  caddy_data:
+    name: jobagent-caddy-data
+  caddy_config:
+    name: jobagent-caddy-config
+  jobagent_data:
+    name: jobagent-sqlite-data
+
+networks:
+  jobagent-network:
+    name: jobagent-network
